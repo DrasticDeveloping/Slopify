@@ -99,7 +99,7 @@ export function SeekRow({ big }: { big?: boolean }) {
   );
 }
 
-export function VolumeControl() {
+export function VolumeControl({ ignoreVerticalSwipes }: { ignoreVerticalSwipes?: boolean }) {
   const volume = useStore((s) => s.volume);
   const muted = useStore((s) => s.muted);
   const fmt = useCallback((v: number) => `${Math.round(v * 100)}%`, []);
@@ -109,7 +109,7 @@ export function VolumeControl() {
       <button type="button" className="icon-btn" onClick={toggleMute} aria-label={muted ? "Unmute" : "Mute"} title={muted ? "Unmute (M)" : "Mute (M)"}>
         <Icon name={icon} size={20} />
       </button>
-      <Slider className="vol" max={1} step={0.01} value={muted ? 0 : volume} onInput={setVolume} label="Volume" format={fmt} />
+      <Slider className="vol" max={1} step={0.01} value={muted ? 0 : volume} onInput={setVolume} label="Volume" format={fmt} ignoreVerticalSwipes={ignoreVerticalSwipes} />
     </div>
   );
 }

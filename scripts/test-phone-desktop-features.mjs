@@ -81,7 +81,8 @@ function visualizer(props, { width = 390, height = 100, dragging = false, playin
     calls, canvas, node,
     rerender: next => render(next),
     frame: () => [...calls.painters].map(fn => fn()),
-    intersect: isIntersecting => calls.observers.forEach(cb => cb([{ isIntersecting }])),
+    // One visibility change, or several delivered in one callback (oldest first, as browsers queue them).
+    intersect: states => calls.observers.forEach(cb => cb([states].flat().map(isIntersecting => ({ isIntersecting })))),
   };
 }
 
@@ -120,7 +121,24 @@ test('scrolled out of view, the visualizer stops drawing, and starts again when 
   const woke = v.calls.woke;
   v.intersect(true);
   assert.equal(v.calls.woke, woke + 1, 'back in view, it asks for a frame');
+  assert.ok(v.calls.roundRect.length > drawn, 'and draws one at once');
+});
+
+test('several visibility changes delivered together: the last one counts', () => {
+  const v = visualizer({ bars: 48 });
+  v.intersect([false, true]);
+  const drawn = v.calls.roundRect.length;
   v.frame();
+  assert.ok(v.calls.roundRect.length > drawn, 'still drawing: it ended on screen');
+  v.intersect([true, false]);
+  assert.deepEqual(v.frame(), [false]);
+});
+
+test('with reduced motion, bars cleared while out of view are redrawn at rest when back', () => {
+  const v = visualizer({ bars: 48, reduced: true });
+  v.intersect(false);
+  const drawn = v.calls.roundRect.length;
+  v.intersect(true);
   assert.ok(v.calls.roundRect.length > drawn);
 });
 
@@ -186,7 +204,7 @@ test('touch screens show the full player volume; phones put it on its own row', 
   assert.match(css, /^\.fp-volume \{ display: none; \}/m, 'larger screens keep the volume in .fp-utils');
   const source = read('components/FullPlayer.tsx');
   const transport = source.indexOf('<Transport big />\n');
-  const row = source.indexOf('<div className="fp-volume"><VolumeControl /></div>');
+  const row = source.indexOf('<div className="fp-volume"><VolumeControl ignoreVerticalSwipes /></div>');
   assert.ok(transport > 0 && row > transport && row < source.indexOf('<div className="fp-utils">', transport), 'the row sits under the transport');
 });
 
@@ -254,6 +272,73 @@ test('dragging the volume slider down never pulls the sheet closed', () => {
   assert.match(read('components/Slider.tsx'), /role="slider"/);
   assert.match(css, /^\.slider \{[^}]*touch-action: none/m);
   assert.match(read('components/PlayerBar.tsx'), /export function VolumeControl[\s\S]*?<Slider className="vol"/);
+});
+
+// The production Slider, with only React replaced; one render's handlers, as React keeps its refs between renders.
+const sliderCode = (await transformWithOxc(`${read('components/Slider.tsx').replace(/^import .*;$/gm, '').replace(/^export /gm, '')}\nglobalThis.Slider = Slider;`, 'slider.tsx')).code;
+
+function slider(props) {
+  const inputs = [];
+  const commits = [];
+  const captured = [];
+  const refs = [];
+  const box = vm.createContext({
+    require: () => ({ jsx: (type, p) => ({ type, props: p }), jsxs: (type, p) => ({ type, props: p }) }),
+    useRef: initial => { const ref = { current: initial }; refs.push(ref); return ref; },
+    useState: initial => [initial, () => {}],
+    useEffect() {}, useLayoutEffect() {}, onLiveFrame: () => () => {},
+  });
+  vm.runInContext(sliderCode, box);
+  const node = box.Slider({ max: 1, step: 0.01, value: 0.2, label: 'Volume', onInput: v => inputs.push(v), onCommit: v => commits.push(v), ...props });
+  // The first ref is the slider's own element: 200px wide from x = 0.
+  refs[0].current = { style: { setProperty() {} }, setAttribute() {}, getBoundingClientRect: () => ({ left: 0, width: 200 }) };
+  const fire = (name, type, x, y, pointerType = 'touch') => node.props[name]({ type, clientX: x, clientY: y, button: 0, pointerId: 1, pointerType, currentTarget: { setPointerCapture: id => captured.push(id) } });
+  return { node, inputs, commits, captured, fire };
+}
+
+test('a swipe up or down that starts on the phone volume row never jumps the volume', () => {
+  const s = slider({ ignoreVerticalSwipes: true });
+  s.fire('onPointerDown', 'pointerdown', 180, 10);
+  assert.deepEqual(s.inputs, [], 'a touch alone changes nothing yet');
+  s.fire('onPointerMove', 'pointermove', 182, 30);
+  s.fire('onPointerCancel', 'pointercancel', 182, 30);
+  assert.deepEqual([s.inputs, s.commits], [[], []]);
+  // Once decided as vertical, later sideways moves in the same touch don't slide either.
+  s.fire('onPointerDown', 'pointerdown', 180, 10);
+  s.fire('onPointerMove', 'pointermove', 184, 40);
+  s.fire('onPointerMove', 'pointermove', 60, 60);
+  s.fire('onPointerUp', 'pointerup', 60, 60);
+  assert.deepEqual([s.inputs, s.commits], [[], []]);
+});
+
+test('the phone volume row slides once a finger goes sideways, and a tap sets the volume', () => {
+  const s = slider({ ignoreVerticalSwipes: true });
+  s.fire('onPointerDown', 'pointerdown', 40, 10);
+  // Held from the start: moving a touch's capture mid-gesture fired a lostpointercapture that ended the slide.
+  assert.deepEqual(s.captured, [1]);
+  s.fire('onPointerMove', 'pointermove', 50, 12);
+  s.fire('onPointerMove', 'pointermove', 100, 14);
+  s.fire('onPointerUp', 'pointerup', 100, 14);
+  assert.deepEqual(s.inputs, [0.25, 0.5]);
+  assert.deepEqual(s.commits, [0.5]);
+  const t = slider({ ignoreVerticalSwipes: true });
+  t.fire('onPointerDown', 'pointerdown', 150, 10);
+  t.fire('onPointerMove', 'pointermove', 152, 12);
+  t.fire('onPointerUp', 'pointerup', 152, 12);
+  assert.deepEqual([t.inputs, t.commits], [[0.75], [0.75]]);
+});
+
+test('other sliders, and a mouse on the volume row, still respond at once', () => {
+  const seek = slider({});
+  seek.fire('onPointerDown', 'pointerdown', 100, 10);
+  assert.deepEqual(seek.inputs, [0.5]);
+  const mouse = slider({ ignoreVerticalSwipes: true });
+  mouse.fire('onPointerDown', 'pointerdown', 100, 10, 'mouse');
+  assert.deepEqual(mouse.inputs, [0.5]);
+  // The slider keeps every touch (no browser panning, which cancelled slightly diagonal drags).
+  assert.ok(!/\.slider\[[^\]]*\] \{[^}]*touch-action/.test(css));
+  assert.match(read('components/FullPlayer.tsx'), /<div className="fp-volume"><VolumeControl ignoreVerticalSwipes \/><\/div>/);
+  assert.match(read('components/PlayerBar.tsx'), /<Slider className="vol"[^>]*ignoreVerticalSwipes=\{ignoreVerticalSwipes\} \/>/);
 });
 
 // ---------------------------------------------------------------- keyboard shortcuts

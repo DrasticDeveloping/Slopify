@@ -122,9 +122,13 @@ export function Visualizer({ pulseTarget, bars = 64, reduced, active = true }: {
     resize();
     const ro = new ResizeObserver(resize);
     ro.observe(el);
-    const io = new IntersectionObserver(([entry]) => {
-      seen = entry.isIntersecting;
-      if (seen) wakeLive();
+    // A busy moment can deliver several changes at once: the last is the current one.
+    const io = new IntersectionObserver((entries) => {
+      seen = entries[entries.length - 1].isIntersecting;
+      if (!seen) return;
+      // Drawn here too: a resize while out of view cleared it, and with reduced motion no frame loop redraws it.
+      draw();
+      wakeLive();
     });
     io.observe(el);
     const stop = reduced ? () => undefined : onLiveFrame(draw);

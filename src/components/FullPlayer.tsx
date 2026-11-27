@@ -326,8 +326,9 @@ function FullPlayerBody({ closing, opener }: { closing: boolean; opener: { curre
               <SeekRow big />
               <Transport big />
               {/* Phones: volume on a row of its own under the controls, as Apple Music has it (app.css shows it there
-                  and hides the one in .fp-utils). Its slider keeps its touch from the sheet's drag (useSheetDrag). */}
-              <div className="fp-volume"><VolumeControl /></div>
+                  and hides the one in .fp-utils). Its slider never starts the sheet's drag (useSheetDrag skips sliders),
+                  and it ignores a swipe up or down that merely starts on it, rather than jumping the volume. */}
+              <div className="fp-volume"><VolumeControl ignoreVerticalSwipes /></div>
               <div className="fp-utils">
                 {speedBtn}
                 <VolumeControl />
