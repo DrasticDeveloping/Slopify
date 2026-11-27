@@ -5,7 +5,8 @@ const os = require("node:os");
 const path = require("node:path");
 const { spawn } = require("node:child_process");
 const { sanitizeWindowsFilename, windowsCollisionFilename } = require("./filename-policy.cjs");
-const { joinMP4 } = require("./mp4-join.cjs");
+const { joinMP4, tagMP4 } = require("./mp4-join.cjs");
+const { tagMP3 } = require("./id3-tag.cjs");
 const { normalizeSourceIdentity } = require("./provenance.cjs");
 const {
   LocalImportError,
@@ -375,6 +376,59 @@ async function tagM4A(input, output, metadata, artwork, signal) {
   await runFFmpeg(m4aTagArguments(input, output, metadata, artwork), signal);
 }
 
+/*
+ * Tagging without ffmpeg (the iPhone app): the same details ffmpeg writes above, put in by mp4-join (M4A and MP4)
+ * and id3-tag (MP3) with the media copied as it is. ffmpeg turns any cover into a JPEG; here it goes in only when
+ * it already is a JPEG or PNG, the kinds M4A and MP3 covers can be.
+ */
+
+/** A fetched cover as the taggers take it, its kind told by its first bytes, or null. */
+async function coverForTags(artworkPath) {
+  if (!artworkPath) return null;
+  const data = await fs.readFile(artworkPath).catch(() => null);
+  if (!data?.length || data.length > MAX_ARTWORK_BYTES) return null;
+  if (data[0] === 0xff && data[1] === 0xd8 && data[2] === 0xff) return { kind: "jpeg", data };
+  if (data.subarray(0, 8).equals(Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]))) return { kind: "png", data };
+  return null;
+}
+
+/** The year a song came out, when its details give one (a year, or a release date starting with one). */
+function releaseYear(value) {
+  for (const field of [value?.year, value?.releaseDate, value?.released]) {
+    const year = /^\s*(\d{4})(?:\D|$)/.exec(typeof field === "number" ? String(field) : typeof field === "string" ? field : "")?.[1];
+    if (year && year >= "1000") return year;
+  }
+  return null;
+}
+
+/** The details a download is tagged with, from its normalized metadata. */
+function fileTags(metadata, { year = null, comment = null, cover = null } = {}) {
+  return { title: metadata.title, artist: metadata.artist, album: metadata.album || null, year, comment, cover };
+}
+
+/**
+ * Tags the download at `sourcePath` without ffmpeg, returning the tagged copy's path, or `sourcePath` itself when
+ * it can't be tagged (the library still holds its details and artwork). A fragmented M4A, as YouTube sends, is
+ * rewritten as a plain one either way, which iOS times correctly.
+ */
+async function tagWithoutFFmpeg(sourcePath, directory, tags, signal) {
+  const extension = path.extname(sourcePath).toLowerCase();
+  const output = path.join(directory, `tagged${extension}`);
+  const attempts = extension === ".m4a"
+    ? [() => tagMP4(sourcePath, output, tags, signal), () => joinMP4([sourcePath], output, signal)]
+    : extension === ".mp3" ? [() => tagMP3(sourcePath, output, tags, signal)] : [];
+  for (const attempt of attempts) {
+    try {
+      await attempt();
+      return output;
+    } catch (error) {
+      if (error?.name === "AbortError" || signal?.aborted) throw error;
+      await fs.rm(output, { force: true }).catch(() => undefined);
+    }
+  }
+  return sourcePath;
+}
+
 /** Waits before each retry of a move that Windows refused because something briefly held the file. */
 const MOVE_RETRY_DELAYS = [100, 250, 500];
 
@@ -647,6 +701,8 @@ async function matchPlaylistRows(entries, { signal, onStage, search, searchMusic
     const heard = toVerify(row) ? row.match.listened : row.listened;
     if (heard && (heard.verdict !== "unsure" || (heard.v ?? 1) >= LISTEN_VERSION)) return;
     queuedToListen.add(at);
+    // Publish the wait before the match itself, so a following save cannot take an unverified upload.
+    row.verificationPending = true;
     toListen.push(at);
   };
   rows.forEach((_, at) => queueListen(at));
@@ -655,7 +711,7 @@ async function matchPlaylistRows(entries, { signal, onStage, search, searchMusic
   /** Remembers a song's row for next time (search failures aren't: see matchCache). */
   const remember = (row) => {
     try {
-      const { importMetadata: _metadata, playlistIndex: _index, listening: _listening, ...known } = row;
+      const { importMetadata: _metadata, playlistIndex: _index, listening: _listening, verificationPending: _verificationPending, ...known } = row;
       matchCache?.set(row.importMetadata, { ...known, searchedV: LISTEN_VERSION });
     } catch {
       // Remembering is only a shortcut for next time.
@@ -1057,7 +1113,7 @@ async function matchPlaylistRows(entries, { signal, onStage, search, searchMusic
       }
       listenedCount += 1;
       // Couldn't listen (Deezer or the upload didn't answer): as it was, and asked again next time.
-      rows[at] = heard ? heardRow(row, heard, uploads) : row;
+      rows[at] = { ...(heard ? heardRow(row, heard, uploads) : row), verificationPending: false };
       if (heard) remember(rows[at]);
       onStage(status({ row: { at, candidate: rows[at] } }));
     }
@@ -1656,6 +1712,8 @@ async function importConfirmedSource(input, signal, onStage = () => {}, adapters
       sourceURL: result.preview.sourceURL,
     });
     metadata.artworkURL = preferredYouTubeArtworkURL(metadata.artworkURL, result.preview.thumbnailURL);
+    // Written into the file only where ffmpeg isn't (which has no year to write); the library keeps its own.
+    const year = releaseYear({ ...input.metadata, ...(enrichedMetadata || {}) });
     const completedSourceIdentity = normalizeSourceIdentity(sourceIdentity, {
       mediaSourceURL: result.mediaSourceURL,
     });
@@ -1665,9 +1723,13 @@ async function importConfirmedSource(input, signal, onStage = () => {}, adapters
       if (result.separateStreams) {
         onStage({ stage: "processing", progress: null });
         const { video, audio } = result.separateStreams;
-        // Without ffmpeg the streams are joined as they are, untagged.
+        // Without ffmpeg the streams are joined here, with the details ffmpeg's mux writes (no cover, as there) and
+        // the year when one is known, which desktop leaves out.
         if (adapters.tagM4A || hasFFmpeg()) await runFFmpeg(mp4MuxArguments(video.path, audio.path, sourcePath, metadata), signal);
-        else await joinMP4([video.path, audio.path], sourcePath, signal);
+        else {
+          const comment = metadata.sourceURL ? `Downloaded from ${metadata.sourceURL}` : null;
+          await joinMP4([video.path, audio.path], sourcePath, signal, { tags: fileTags(metadata, { year, comment }) });
+        }
         sourceSha256 = await fileHash(sourcePath);
       }
       if (!sourceSha256) throw localImportError("processing", "VIDEO_HASH_FAILED", "The completed video could not be verified.");
@@ -1712,18 +1774,13 @@ async function importConfirmedSource(input, signal, onStage = () => {}, adapters
       if (error?.name === "AbortError") throw error;
       return null;
     });
-    // Without ffmpeg the download goes untagged (the library holds its details and artwork). A
-    // fragmented M4A, as YouTube sends, is rewritten as a plain one, which iOS times correctly.
+    // Without ffmpeg the download keeps its format and is tagged here instead (see tagWithoutFFmpeg).
     const tags = Boolean(adapters.tagM4A) || hasFFmpeg();
     let finalPath = tags ? outputPath : sourcePath;
-    if (!tags && path.extname(sourcePath).toLowerCase() === ".m4a") {
-      try {
-        await joinMP4([sourcePath], outputPath, signal);
-        finalPath = outputPath;
-      } catch (error) {
-        if (error?.name === "AbortError") throw error;
-        await fs.rm(outputPath, { force: true }).catch(() => undefined);
-      }
+    if (!tags) {
+      const comment = metadata.sourceURL ? `Matched from ${metadata.sourceURL}` : null;
+      const cover = await coverForTags(artwork);
+      finalPath = await tagWithoutFFmpeg(sourcePath, temporary, fileTags(metadata, { year, comment, cover }), signal);
     }
     if (tags) {
       try {

@@ -6,6 +6,7 @@ const os = require("node:os");
 const path = require("node:path");
 const { spawn } = require("node:child_process");
 const { LocalImportError } = require("./local-import-core.cjs");
+const { joinMP4 } = require("./mp4-join.cjs");
 
 const SOUNDCLOUD_SOURCE_HOSTS = new Set([
   "soundcloud.com",
@@ -233,15 +234,15 @@ function progressiveTranscoding(record) {
 
 /**
  * The full song as HLS (AAC in MP4 segments), which is all SoundCloud offers for many tracks now. Joined into one
- * file by ffmpeg (see materializeHLS), so only usable where ffmpeg is. Never a preview cut ("snipped").
+ * file (see materializeHLS): by ffmpeg where there is one, otherwise by joining the segments here. Never a preview
+ * cut ("snipped"), and never an encrypted one (those are other protocols than "hls").
  */
 function hlsTranscoding(record) {
-  if (!hasFFmpeg()) return null;
   const values = Array.isArray(record?.media?.transcodings) ? record.media.transcodings : [];
   const usable = values.filter((value) =>
     value && value.snipped !== true && value.format?.protocol === "hls" && typeof value.format?.mime_type === "string" &&
     safeAPIURL(value.url));
-  // The best AAC first; the "abr" (adaptive) playlist and MP3 segments are left out, as ffmpeg can't copy those as one AAC stream.
+  // The best AAC first; the "abr" (adaptive) playlist and MP3 segments are left out, as neither joins into one AAC M4A.
   const aac = usable.filter((value) => /^audio\/mp4/i.test(value.format.mime_type))
     .sort((left, right) => (Number(/(\d+)k/.exec(right.preset || "")?.[1]) || 0) - (Number(/(\d+)k/.exec(left.preset || "")?.[1]) || 0));
   return aac[0] || null;
@@ -561,15 +562,24 @@ async function materializeHLS(trackID, playlistURL, signal, fetchImpl = fetch) {
     const stamp = `${trackID}-${Date.now()}-${process.pid}`;
     const file = path.join(HLS_DIRECTORY, `${stamp}.m4a`);
     const listFile = path.join(HLS_DIRECTORY, `${stamp}.m3u8`);
+    const partsFile = path.join(HLS_DIRECTORY, `${stamp}.parts.mp4`);
     try {
-      // The playlist is read here and every address in it checked (SoundCloud's media hosts, HTTPS), then handed to
-      // ffmpeg as a local copy with absolute addresses, so ffmpeg fetches nothing else.
-      await fs.writeFile(listFile, await fetchHLSPlaylist(playlistURL, signal, fetchImpl));
-      await runFFmpeg([
-        "-y", "-nostdin", "-loglevel", "error",
-        "-protocol_whitelist", "file,https,tls,tcp,crypto",
-        "-i", listFile, "-map", "0:a:0", "-vn", "-c:a", "copy", "-movflags", "+faststart", "-f", "mp4", file,
-      ], signal);
+      // The playlist is read here and every address in it checked (SoundCloud's media hosts, HTTPS).
+      const playlist = await fetchHLSPlaylist(playlistURL, signal, fetchImpl);
+      if (hasFFmpeg()) {
+        // Handed to ffmpeg as a local copy with absolute addresses, so ffmpeg fetches nothing else.
+        await fs.writeFile(listFile, playlist);
+        await runFFmpeg([
+          "-y", "-nostdin", "-loglevel", "error",
+          "-protocol_whitelist", "file,https,tls,tcp,crypto",
+          "-i", listFile, "-map", "0:a:0", "-vn", "-c:a", "copy", "-movflags", "+faststart", "-f", "mp4", file,
+        ], signal);
+      } else {
+        // No ffmpeg (the iPhone app): the segments are fetched here, one after another, into one fragmented MP4,
+        // which is then rewritten as a plain one (iOS misreads a fragmented file's length).
+        await fetchHLSSegments(playlist, partsFile, signal, fetchImpl);
+        await joinMP4([partsFile], file, signal);
+      }
       const stat = await fs.stat(file);
       if (!stat.size || stat.size > MAX_AUDIO_BYTES) {
         throw soundCloudError("SOUNDCLOUD_INVALID_STREAM", "SoundCloud returned an unusable audio stream.", { stage: "inspecting_source" });
@@ -581,6 +591,7 @@ async function materializeHLS(trackID, playlistURL, signal, fetchImpl = fetch) {
       throw error;
     } finally {
       await fs.rm(listFile, { force: true }).catch(() => undefined);
+      await fs.rm(partsFile, { force: true }).catch(() => undefined);
     }
   })();
   hlsFiles.set(trackID, { pending: work, at: 0 });
@@ -633,11 +644,140 @@ async function fetchHLSPlaylist(playlistURL, signal, fetchImpl = fetch) {
   return lines.join("\n");
 }
 
+/*
+ * Joining HLS without ffmpeg. SoundCloud's AAC playlists are fragmented MP4: one init segment (#EXT-X-MAP: the
+ * ftyp and a moov describing the track) and then media segments that are each moof + mdat pairs. Laid end to end
+ * they make one fragmented MP4, which mp4-join reads like YouTube's. Anything else (MPEG-TS or bare ADTS segments,
+ * encrypted segments, byte ranges, a format that changes partway) can't be joined this way and is turned down.
+ */
+const MAX_HLS_SEGMENTS = 20_000;
+const MAX_HLS_INIT_BYTES = 1024 * 1024;
+const MAX_HLS_SEGMENT_BYTES = 32 * 1024 * 1024;
+const HLS_HEADERS = Object.freeze({ Accept: "*/*", "Accept-Encoding": "identity", "User-Agent": WEB_USER_AGENT });
+/** The boxes a media segment may start with: moof, or the segment type, index or timing boxes that come before it. */
+const FMP4_SEGMENT_START = new Set(["moof", "styp", "sidx", "prft", "emsg"]);
+
+const hlsUnsupported = (message) => soundCloudError("SOUNDCLOUD_STREAM_UNAVAILABLE", message, { stage: "inspecting_source" });
+const NEEDS_FFMPEG = "This SoundCloud track's stream needs the local media processor, which this build lacks.";
+
+/** The init segment's and media segments' addresses, in order, from a playlist fetchHLSPlaylist has checked. */
+function hlsMediaParts(playlist) {
+  let init = null;
+  const segments = [];
+  for (const raw of playlist.split("\n")) {
+    const line = raw.trim();
+    if (!line) continue;
+    if (line.startsWith("#EXT-X-STREAM-INF") || line.startsWith("#EXT-X-I-FRAME-STREAM-INF")) {
+      throw hlsUnsupported("SoundCloud returned an adaptive playlist rather than the audio's own.");
+    }
+    if (line.startsWith("#EXT-X-KEY") || line.startsWith("#EXT-X-SESSION-KEY")) {
+      const method = /METHOD=([A-Za-z0-9-]+)/.exec(line)?.[1]?.toUpperCase();
+      if (method !== "NONE") throw hlsUnsupported("This SoundCloud track's stream is encrypted, so it can't be saved.");
+      continue;
+    }
+    if (line.startsWith("#EXT-X-BYTERANGE") || (line.startsWith("#EXT-X-MAP") && /BYTERANGE=/.test(line))) throw hlsUnsupported(NEEDS_FFMPEG);
+    if (line.startsWith("#EXT-X-MAP")) {
+      const uri = /URI="([^"]+)"/.exec(line)?.[1];
+      // One init for the whole song, before its first segment: segments under another init couldn't share one moov.
+      if (!uri || (init && init !== uri) || (!init && segments.length)) throw hlsUnsupported(NEEDS_FFMPEG);
+      init = uri;
+      continue;
+    }
+    if (line.startsWith("#")) continue;
+    // No init segment: MPEG-TS or bare AAC, which only ffmpeg can turn into an M4A.
+    if (!init) throw hlsUnsupported(NEEDS_FFMPEG);
+    segments.push(line);
+  }
+  if (segments.length > MAX_HLS_SEGMENTS) {
+    throw soundCloudError("SOUNDCLOUD_RESPONSE_TOO_LARGE", "SoundCloud returned an oversized audio playlist.", { stage: "inspecting_source" });
+  }
+  return { init, segments };
+}
+
+/** One part of an HLS stream, at most `limit` bytes. A dropped connection or server error is tried once more. */
+async function fetchHLSPart(url, limit, signal, fetchImpl) {
+  for (let attempt = 0; ; attempt += 1) {
+    if (signal?.aborted) throw signal.reason ?? new DOMException("This operation was aborted", "AbortError");
+    let response;
+    try {
+      response = await fetchWithValidatedRedirects(url, { headers: HLS_HEADERS, signal }, safeHLSURL, fetchImpl, "inspecting_source");
+    } catch (error) {
+      if (attempt === 0 && error?.code === "SOUNDCLOUD_UNREACHABLE") continue;
+      throw error;
+    }
+    if (!response.ok) {
+      await response.body?.cancel().catch(() => undefined);
+      if (attempt === 0 && response.status >= 500) continue;
+      throw providerFailure(response, "audio stream", "inspecting_source");
+    }
+    if (response.url && !safeHLSURL(response.url)) {
+      await response.body?.cancel().catch(() => undefined);
+      throw soundCloudError("SOUNDCLOUD_UNSAFE_STREAM", "SoundCloud returned an unsafe audio stream.", { stage: "inspecting_source" });
+    }
+    try {
+      return await responseBytesWithLimit(response, limit, "inspecting_source");
+    } catch (error) {
+      // A connection dropped partway through the body (a long mix is hundreds of segments on a phone's network).
+      if (error?.name === "AbortError" || signal?.aborted || error instanceof LocalImportError) throw error;
+      if (attempt === 0) continue;
+      throw soundCloudError("SOUNDCLOUD_UNREACHABLE", "SoundCloud could not be reached.", { stage: "inspecting_source" });
+    }
+  }
+}
+
+const firstBoxType = (bytes) => (bytes.length >= 8 ? bytes.toString("latin1", 4, 8) : "");
+
+/**
+ * Whether a media segment's fragments place their samples relative to their own moof. One that gives an absolute
+ * base offset (tfhd flag 0x01) counts from the start of its own segment, which is wrong once segments are laid end
+ * to end; CMAF, which SoundCloud's segments are, never does.
+ */
+function segmentOffsetsRelative(bytes) {
+  const boxes = (start, end) => {
+    const found = [];
+    for (let at = start; at + 8 <= end;) {
+      const size = bytes.readUInt32BE(at);
+      if (size < 8 || at + size > end) return null;
+      found.push({ type: bytes.toString("latin1", at + 4, at + 8), at, end: at + size });
+      at += size;
+    }
+    return found;
+  };
+  for (const moof of (boxes(0, bytes.length) || []).filter((entry) => entry.type === "moof")) {
+    for (const traf of (boxes(moof.at + 8, moof.end) || []).filter((entry) => entry.type === "traf")) {
+      const tfhd = (boxes(traf.at + 8, traf.end) || []).find((entry) => entry.type === "tfhd");
+      if (tfhd && tfhd.end - tfhd.at >= 12 && bytes.readUInt32BE(tfhd.at + 8) & 0x01) return false;
+    }
+  }
+  return true;
+}
+
+/** Fetches the init segment and every media segment of `playlist` in order, written end to end to `destination`. */
+async function fetchHLSSegments(playlist, destination, signal, fetchImpl = fetch) {
+  const { init, segments } = hlsMediaParts(playlist);
+  const file = await fs.open(destination, "w");
+  try {
+    const head = await fetchHLSPart(init, MAX_HLS_INIT_BYTES, signal, fetchImpl);
+    if (firstBoxType(head) !== "ftyp") throw hlsUnsupported(NEEDS_FFMPEG);
+    await writeAll(file, head);
+    let written = head.length;
+    for (const segment of segments) {
+      const room = MAX_AUDIO_BYTES - written;
+      if (room < 1) throw soundCloudError("SOUNDCLOUD_RESPONSE_TOO_LARGE", "SoundCloud returned an oversized audio stream.", { stage: "inspecting_source" });
+      const bytes = await fetchHLSPart(segment, Math.min(MAX_HLS_SEGMENT_BYTES, room), signal, fetchImpl);
+      if (!FMP4_SEGMENT_START.has(firstBoxType(bytes)) || !segmentOffsetsRelative(bytes)) throw hlsUnsupported(NEEDS_FFMPEG);
+      await writeAll(file, bytes);
+      written += bytes.length;
+    }
+  } finally {
+    await file.close().catch(() => undefined);
+  }
+}
+
 function runFFmpeg(args, signal) {
   const executable = ffmpegExecutable();
-  if (!executable) {
-    return Promise.reject(soundCloudError("SOUNDCLOUD_STREAM_UNAVAILABLE", "This SoundCloud track needs the local media processor, which this build lacks.", { stage: "inspecting_source" }));
-  }
+  // Only asked for where hasFFmpeg() said yes; without ffmpeg the segments are joined by fetchHLSSegments instead.
+  if (!executable) return Promise.reject(hlsUnsupported(NEEDS_FFMPEG));
   return new Promise((resolve, reject) => {
     if (signal?.aborted) return reject(signal.reason ?? new DOMException("Aborted", "AbortError"));
     const child = spawn(executable, args, { stdio: ["ignore", "ignore", "pipe"], windowsHide: true });

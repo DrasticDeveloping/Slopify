@@ -9,6 +9,10 @@
  * (showing double), so the result is a plain one instead: ftyp, a moov with full
  * sample tables, then one mdat. Nothing is re-encoded; each run of samples
  * becomes one chunk, the tracks' chunks in playing order.
+ *
+ * The song's details and cover can go in at the same time (ffmpeg tags them on
+ * desktop), and tagMP4 tags a file that's already plain, such as a SoundCloud
+ * HLS track once joined.
  */
 const fs = require("node:fs/promises");
 const { LocalImportError } = require("./local-import-core.cjs");
@@ -288,8 +292,8 @@ function joinedTrak(track, trackID, movieTimescale, chunkOffsets) {
   return { trak, movieDuration };
 }
 
-/** The joined moov: the first file's movie header, then each track (no mvex: the file isn't fragmented). */
-function joinedMoov(tracks, offsets) {
+/** The joined moov: the first file's movie header, then each track (no mvex: the file isn't fragmented), then any tags. */
+function joinedMoov(tracks, offsets, tags) {
   const first = tracks[0];
   const movieTimescale = first.movieTimescale || first.timescale;
   const traks = tracks.map((track, i) => joinedTrak(track, i + 1, movieTimescale, offsets[i]));
@@ -298,7 +302,110 @@ function joinedMoov(tracks, offsets) {
   if (!first.movieTimescale) mvhd.writeUInt32BE(movieTimescale, field(mvhd, local, 8, 16));
   writeTime(mvhd, local, 12, 20, Math.max(...traks.map((entry) => entry.movieDuration)));
   mvhd.writeUInt32BE(tracks.length + 1, mvhd.length - 4);
-  return box("moov", mvhd, ...traks.map((entry) => entry.trak));
+  const udta = metadataBox(tags);
+  return box("moov", mvhd, ...traks.map((entry) => entry.trak), ...(udta ? [udta] : []));
+}
+
+/* ───────────────────────── tags ───────────────────────── */
+
+/*
+ * The song's details as iTunes writes them (and ffmpeg, on desktop): moov/udta/meta, a full box whose
+ * handler says "mdir"/"appl", holding an ilst of ©nam, ©ART and so on, each value in a "data" box whose
+ * first word says what it holds (1 text, 13 a JPEG, 14 a PNG). Music apps, Finder and iOS all read these.
+ */
+const DATA_TEXT = 1;
+const DATA_JPEG = 13;
+const DATA_PNG = 14;
+
+/**
+ * `tags`: { title, artist, album, year, comment, cover: { data, kind: "jpeg" | "png" } }, any left out.
+ * Returns the udta box, or null when there's nothing to write.
+ */
+function metadataBox(tags) {
+  if (!tags) return null;
+  const item = (type, dataType, value) => box(type, box("data", u32s([dataType, 0]), value));
+  const items = [];
+  const text = (type, value) => {
+    if (typeof value === "string" && value) items.push(item(type, DATA_TEXT, Buffer.from(value, "utf8")));
+  };
+  text("©nam", tags.title);
+  text("©ART", tags.artist);
+  text("©alb", tags.album);
+  text("©day", tags.year);
+  text("©cmt", tags.comment);
+  const cover = tags.cover;
+  if (cover?.data?.length && (cover.kind === "jpeg" || cover.kind === "png")) {
+    items.push(item("covr", cover.kind === "png" ? DATA_PNG : DATA_JPEG, cover.data));
+  }
+  if (!items.length) return null;
+  // pre_defined, then the handler type, then three reserved words of which iTunes uses the first, then an empty name.
+  const hdlr = fullBox("hdlr", 0, u32s([0]), Buffer.from("mdirappl", "latin1"), u32s([0, 0]), Buffer.alloc(1));
+  return box("udta", fullBox("meta", 0, hdlr, box("ilst", ...items)));
+}
+
+/** Whether an MP4's moov says it's fragmented (moof + mdat pairs follow rather than one plain mdat). */
+const isFragmentedMoov = (moov) => Boolean(child(moov, children(moov)[0], "mvex"));
+
+/**
+ * Adds `delta` to every chunk offset in a plain moov (in place) at or past `from`, where the media moved
+ * when the moov in front of it grew. Offsets before it (a file with its moov last) stay.
+ */
+function shiftChunkOffsets(moov, from, delta) {
+  const root = children(moov)[0];
+  for (const trak of inside(moov, root).filter((entry) => entry.type === "trak")) {
+    const stbl = descend(moov, trak, "mdia", "minf", "stbl");
+    if (!stbl) continue;
+    for (const entry of inside(moov, stbl)) {
+      if (entry.type !== "stco" && entry.type !== "co64") continue;
+      const wide = entry.type === "co64";
+      const count = moov.readUInt32BE(entry.at + entry.header + 4);
+      const start = entry.at + entry.header + 8;
+      if (start + count * (wide ? 8 : 4) > entry.at + entry.size) throw notJoinable("a chunk table runs past its end.");
+      for (let i = 0; i < count; i++) {
+        const at = start + i * (wide ? 8 : 4);
+        const offset = wide ? Number(moov.readBigUInt64BE(at)) : moov.readUInt32BE(at);
+        if (offset < from) continue;
+        if (wide) moov.writeBigUInt64BE(BigInt(offset + delta), at);
+        else if (offset + delta > 0xffffffff) throw notJoinable("the file is too large to tag.");
+        else moov.writeUInt32BE(offset + delta, at);
+      }
+    }
+  }
+}
+
+/**
+ * Writes `output`: the MP4 at `input` with `tags` in place of any details it had. A fragmented one is
+ * made plain too (see joinMP4); a plain one keeps its media as it is, the chunk offsets moved past the
+ * bigger moov.
+ */
+async function tagMP4(input, output, tags, signal) {
+  const handle = await fs.open(input, "r");
+  let out = null;
+  try {
+    const top = await topBoxes(handle);
+    const moovBox = top.find((entry) => entry.type === "moov");
+    if (!moovBox) throw notJoinable("the file has no description.");
+    const moov = await load(handle, moovBox);
+    if (isFragmentedMoov(moov)) {
+      await handle.close().catch(() => undefined);
+      await joinMP4([input], output, signal, { tags });
+      return;
+    }
+    const root = children(moov)[0];
+    const udta = metadataBox(tags);
+    // Its old details go (as ffmpeg's -map_metadata -1 does); a moov-level meta is the QuickTime form of the same.
+    const kept = inside(moov, root).filter((entry) => entry.type !== "udta" && entry.type !== "meta").map((entry) => bytes(moov, entry));
+    const tagged = box("moov", ...kept, ...(udta ? [udta] : []));
+    shiftChunkOffsets(tagged, moovBox.at + moovBox.size, tagged.length - moovBox.size);
+    out = await fs.open(output, "w");
+    for (const entry of top) {
+      if (entry === moovBox) await out.write(tagged);
+      else await copyRange(handle, out, entry.at, entry.size, signal);
+    }
+  } finally {
+    await handle.close().catch(() => undefined);
+    await out?.close().catch(() => undefined);
+  }
 }
 
 /* ───────────────────────── writing the file ───────────────────────── */
@@ -316,9 +423,10 @@ async function copyRange(from, to, at, size, signal) {
 
 /**
  * Writes `output`, an ordinary MP4 with the tracks of the fragmented MP4s at
- * `inputs`: the picture then the sound, or a sound file alone.
+ * `inputs`: the picture then the sound, or a sound file alone. `tags` (see
+ * metadataBox) go in its moov, built before the chunk offsets are worked out.
  */
-async function joinMP4(inputs, output, signal) {
+async function joinMP4(inputs, output, signal, { tags = null } = {}) {
   const handles = [];
   try {
     const tracks = [];
@@ -346,9 +454,9 @@ async function joinMP4(inputs, output, signal) {
       return offsets;
     };
     // The moov's size decides where the media starts, which can (once) change whether offsets need 64 bits.
-    let moov = joinedMoov(tracks, offsetsFrom(0));
+    let moov = joinedMoov(tracks, offsetsFrom(0), tags);
     for (let attempt = 0; attempt < 3; attempt++) {
-      const next = joinedMoov(tracks, offsetsFrom(ftyp.length + moov.length + mdatHeader));
+      const next = joinedMoov(tracks, offsetsFrom(ftyp.length + moov.length + mdatHeader), tags);
       const settled = next.length === moov.length;
       moov = next;
       if (settled) break;
@@ -392,4 +500,4 @@ async function mp4Duration(filePath) {
   }
 }
 
-module.exports = { joinMP4, mp4Duration };
+module.exports = { joinMP4, mp4Duration, tagMP4 };

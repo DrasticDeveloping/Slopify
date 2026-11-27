@@ -1,9 +1,9 @@
 import type { MouseEvent as ReactMouseEvent } from "react";
 import {
-  addToPlaylist, addToQueue, deleteFromDevice, deleteFromLibrary, deletePlaylist, dismissStream, isPlayable, navigate,
+  addToPlaylist, addToQueue, closeMenu, deleteFromDevice, deleteFromLibrary, deletePlaylist, dismissStream, hideRecommendation, isPlayable, navigate,
   isLiked, openMenu, openModal, playList, playNext, removeFromPlaylist, saveStream, streamSavesVideo, shufflePlay, startRadio, switchToAfterCurrent, toast, toggleLike,
 } from "../state/actions";
-import { streamLink } from "../state/importer";
+import { streamLink, streamSong } from "../state/importer";
 import { shareOf } from "../state/social";
 import type { Track } from "../data/types";
 import type { ReasonKind } from "../recommend/taste";
@@ -71,6 +71,16 @@ function grouped(...groups: MenuItem[][]): MenuItem[] {
   return groups.filter((g) => g.length).flatMap((g, i) => (i ? [{ separator: true }, ...g] : g));
 }
 
+/** Touch rows play on tap; their artist and album pages remain reachable from the song menu. */
+function songPages(t: Track): MenuItem[] {
+  const s = getState();
+  const go = (route: Route) => { closeMenu(); navigate(route); };
+  return [
+    ...(s.artists[t.artistId] ? [{ label: "Go to artist", icon: "artist", run: () => go({ name: "artist", id: t.artistId }) } satisfies MenuItem] : []),
+    ...(s.albums[t.albumId] ? [{ label: "Go to album", icon: "album", run: () => go({ name: "album", id: t.albumId }) } satisfies MenuItem] : []),
+  ];
+}
+
 export interface StreamMenuOptions {
   /** Saves the song to the library as a song; null when it can't be saved now. */
   save?: (() => void) | null;
@@ -83,6 +93,8 @@ export interface StreamMenuOptions {
   source?: string;
   /** A search result rather than a recommendation, so there's nothing to be "not interested" in. */
   searchResult?: boolean;
+  /** Opened from a recommendation, where "Not interested" is the point, so it's offered first rather than under More. */
+  recommended?: boolean;
 }
 
 /**
@@ -90,6 +102,7 @@ export interface StreamMenuOptions {
  * video offers saving it as a song or as a video, side by side, so the choice is made when saving.
  */
 function streamMenu(t: Track, opts: StreamMenuOptions = {}): MenuItem[] {
+  const notInterested: MenuItem[] = opts.searchResult ? [] : [{ label: "Not interested", icon: "close", run: () => dismissStream(t.id) }];
   const saveVideo = opts.saveVideo !== undefined || opts.save !== undefined ? opts.saveVideo : streamSavesVideo(t.id) ? () => saveStream(t.id, undefined, { video: true }) : undefined;
   const song = opts.save !== undefined ? opts.save : () => saveStream(t.id, undefined, saveVideo === undefined ? undefined : { video: false });
   // Both ways when there are two; one that can't be done now (already saved that way) is left out, unless neither can.
@@ -105,15 +118,17 @@ function streamMenu(t: Track, opts: StreamMenuOptions = {}): MenuItem[] {
       { label: "Add to queue", short: "Queue", icon: "list", quick: true, run: () => addToQueue([t.id]) },
       likeItem(t),
     ],
+    opts.recommended ? notInterested : [],
     [
       ...save,
       { label: "Add to playlist", icon: "plus", submenu: playlistSubmenu([t.id]) },
     ],
     [{ label: "Start song radio", icon: "radio", run: () => startRadio(t.id) }],
+    songPages(t),
     linkItems(songLink(t, opts.source)),
     [moreItem([
       slipItem([t.id]),
-      ...(opts.searchResult ? [] : [{ label: "Not interested", icon: "close", run: () => dismissStream(t.id) }]),
+      ...(opts.recommended ? [] : notInterested),
     ])],
   );
 }
@@ -121,7 +136,7 @@ function streamMenu(t: Track, opts: StreamMenuOptions = {}): MenuItem[] {
 /** In a mix, a song can be hidden from that mix alone. New songs are hidden by song key, library songs by id. */
 function mixItems(track: Track, route: Route | undefined): MenuItem[] {
   if (route?.name !== "mix") return [];
-  const key = track.stream ? trackKey(getState(), track.id) : track.id;
+  const key = track.stream ? streamSong(track.id)?.key ?? trackKey(getState(), track.id) : track.id;
   return [{ label: "Hide from this mix", icon: "close", run: () => hideFromMix(route.id, key) }];
 }
 
@@ -149,6 +164,7 @@ export function trackMenu(ids: string[], opts: { playlistId?: string; context?: 
     ...(opts.stream?.saveVideo ? [{ label: "Save video", icon: "video", run: opts.stream.saveVideo }] : []),
   ];
   return grouped(
+    single && opts.why ? [{ label: "Not interested", icon: "close", run: () => hideRecommendation(single.id, opts.why) }] : [],
     [
       { label: "Play next", icon: "queue", quick: true, disabled: !anyPlayable, run: () => playNext(ids) },
       { label: "Add to queue", short: "Queue", icon: "list", quick: true, disabled: !anyPlayable, run: () => addToQueue(ids) },
@@ -164,6 +180,7 @@ export function trackMenu(ids: string[], opts: { playlistId?: string; context?: 
       ...mixHide,
     ],
     single ? linkItems(songLink(single)) : [],
+    single ? songPages(single) : [],
     [
       ...(single ? [{ label: "Edit clip…", icon: "scissors", disabled: !singlePlayable, run: () => openModal({ type: "clipEditor", trackId: single.id }) }] : []),
       ...(serverOnly.length ? [{ label: serverOnly.length === 1 ? "Download to device" : `Download ${serverOnly.length} songs`, icon: "download", run: () => downloadTracks(serverOnly.map((t) => t.id)) }] : []),
@@ -190,7 +207,7 @@ export function openTrackMenu(e: ReactMouseEvent | HTMLElement, ids: string[], o
 }
 
 /** A search result that can't be streamed: it can still be saved, and its link copied. */
-export function openSearchResultMenu(e: ReactMouseEvent, title: string, artist: string, opts: Pick<StreamMenuOptions, "save" | "saveVideo" | "source">) {
+export function openSearchResultMenu(e: ReactMouseEvent | HTMLElement, title: string, artist: string, opts: Pick<StreamMenuOptions, "save" | "saveVideo" | "source">) {
   const items = grouped(
     opts.saveVideo !== undefined
       ? [
@@ -201,7 +218,8 @@ export function openSearchResultMenu(e: ReactMouseEvent, title: string, artist: 
     linkItems(opts.source),
   );
   if (!items.length) return;
-  e.preventDefault();
+  // A long press passes the row itself (see useLongPress), which has no default to prevent.
+  if (!(e instanceof HTMLElement)) e.preventDefault();
   openMenu({ ...menuPosition(e), title, subtitle: artist, items });
 }
 
