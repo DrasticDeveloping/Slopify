@@ -623,6 +623,9 @@ select.input option, .select select option { background: var(--panel-solid); }
 .pl-link .icon-btn { opacity: 0; transition: opacity 120ms; }
 .playlist-row:hover .pl-link .icon-btn, .pl-link .icon-btn:focus-visible { opacity: 1; }
 .badge.local { margin: 0 7px 0 0; color: var(--accent-ink); background: var(--accent-soft); text-transform: uppercase; }
+/* The song's artist and album end in an ellipsis; a phone's length after them (.pl-sub-time) stays whole. */
+.pl-sub-text { min-width: 0; overflow: hidden; text-overflow: ellipsis; }
+.pl-sub-time { display: none; flex: none; font-variant-numeric: tabular-nums; }
 
 /* The app's own checkbox (playlist rows). */
 .pl-tick { appearance: none; flex: none; width: 18px; height: 18px; margin: 0; border-radius: 5px; border: 1.5px solid var(--text-3); background: transparent; display: grid; place-items: center; cursor: pointer; transition: background 120ms, border-color 120ms; }
@@ -648,7 +651,11 @@ select.input option, .select select option { background: var(--panel-solid); }
   .pl-check, .playlist-row .online-play { grid-row: 1 / span 2; }
   .pl-main { grid-column: 3; }
   .pl-match { grid-column: 3; grid-row: 2; }
-  .pl-time, .pl-link, .pl-upload-by { display: none; }
+  /* No columns for the length and the source link: the length ends the song's muted line ("Artist · Album · 3:45"),
+     the uploader stays on the upload's line (each truncates), and the link is in the row's menu (hold the row). */
+  .pl-time, .pl-link { display: none; }
+  .pl-sub-time { display: block; }
+  .pl-sub-text + .pl-sub-time::before { content: "·"; margin-right: 5px; }
 }
 @media (max-width: 980px) {
   .sidebar .library-controls, .sidebar .library-title, .sidebar .library-create, .sidebar .library-empty { display: none; }
@@ -1503,7 +1510,7 @@ button.th:not(:disabled):hover { color: var(--text); }
 @media (hover: none) { .fp-watch { opacity: 1; background: rgb(0 0 0 / 0.18); } }
 .fp-info { display: flex; align-items: center; justify-content: space-between; gap: 12px; margin-top: 8px; }
 /* Above the art's glow, which is its own layer (will-change) and otherwise painted over the title and controls under the art, dimming them. */
-.fp-stage > .fp-info, .fp-stage > .seek-row, .fp-stage > .transport, .fp-stage > .fp-utils { position: relative; z-index: 1; }
+.fp-stage > .fp-info, .fp-stage > .seek-row, .fp-stage > .transport, .fp-stage > .fp-volume, .fp-stage > .fp-utils { position: relative; z-index: 1; }
 .fp-titles { min-width: 0; animation: meta-in 500ms var(--ease-out); }
 .fp-titles h2 { font-size: clamp(22px, 3.2vh, 30px); font-weight: 820; letter-spacing: -0.025em; line-height: 1.15; }
 .fp-titles h2 .link { display: -webkit-box; -webkit-line-clamp: 2; -webkit-box-orient: vertical; overflow: hidden; white-space: normal; max-width: 100%; }
@@ -1514,13 +1521,18 @@ button.th:not(:disabled):hover { color: var(--text); }
 .full-player .btn.ghost { color: rgb(255 255 255 / 0.86); }
 .full-player .seek-row .time, .full-player .speed-btn:not(.on) { color: rgb(255 255 255 / 0.78); }
 .full-player .slider-track { background: rgb(255 255 255 / 0.24); }
-/* Phones and tablets have hardware volume: the player keeps to playback, as Spotify's and Apple Music's do. */
-@media (hover: none) and (pointer: coarse) {
-  .fp-utils .volume { display: none; }
-  .fp-head .touch-unmute { display: grid; }
+/*
+ * Touch screens show the player's volume too: it's a gain in the Web Audio graph (engine.ts applyVolume), so it works
+ * on iOS, where an audio element's own volume is ignored. Where a queue or lyrics pane replaces the controls (and
+ * the volume with them), the header keeps a way back from silence, which hardware volume can't undo.
+ */
+@media (max-width: 680px), (max-width: 980px) and (hover: none) and (pointer: coarse) {
+  .full-player.with-queue:not(.video-mode) .fp-head .touch-unmute { display: grid; flex: none; }
 }
 .fp-utils { display: flex; align-items: center; justify-content: space-between; gap: 12px; }
 .fp-utils .volume { width: 180px; }
+/* A phone's row of its own for the volume (FullPlayer.tsx); larger screens keep it in .fp-utils. */
+.fp-volume { display: none; }
 .full-player .transport { justify-content: center; }
 .full-player .slider-fill { background: #fff; }
 .fp-queue { width: 380px; display: flex; flex-direction: column; min-height: 0; border-radius: var(--r-lg); background: rgb(0 0 0 / 0.3); backdrop-filter: blur(20px); border: 1px solid rgb(255 255 255 / 0.08); padding-top: 12px; animation: panel-in 380ms var(--ease-out); align-self: center; max-height: 100%; }
@@ -2199,7 +2211,8 @@ button.th:not(:disabled):hover { color: var(--text); }
   .pb-art, .pb-center button { pointer-events: auto; }
   .pb-center .seek-row, .pb-left .like-btn, .playerbar .transport .icon-btn:not(:nth-child(4)) { display: none; }
   .pb-center { grid-column: 2; grid-row: 1; flex-direction: row; }
-  .pb-unmute, .fp-head .touch-unmute { display: grid; flex: none; }
+  /* The mini player has no volume, so it offers a way back from silence. (The full player has its volume row.) */
+  .pb-unmute { display: grid; flex: none; }
   .pb-right { display: none; }
   .mini-progress { display: block; position: absolute; left: 10px; right: 10px; bottom: 0; height: 2px; background: rgb(255 255 255 / 0.15); border-radius: 2px; overflow: hidden; }
   .mini-progress span { display: block; height: 100%; background: var(--text); transform-origin: left; transform: scaleX(0); }
@@ -2213,7 +2226,8 @@ button.th:not(:disabled):hover { color: var(--text); }
   .mobile-nav { position: relative; }
   .toasts { bottom: var(--phone-toast-bottom, calc(140px + env(safe-area-inset-bottom))); }
   .fp-body { padding: 0 20px 100px; }
-  .fp-utils .volume { width: auto; flex: 1; }
+  /* The volume moves to its own row under the transport (.fp-volume, styled with the phone player below). */
+  .fp-utils .volume { display: none; }
   .transport.big { gap: 10px; }
   .transport.big .icon-btn { width: 44px; height: 44px; }
   .transport.big .play-main { width: 64px; height: 64px; }
@@ -3041,7 +3055,11 @@ button.th:not(:disabled):hover { color: var(--text); }
    next, the artist, and the song's details and plays. (Watching a video keeps its own full-screen layout.) */
 @media (max-width: 680px) {
   .full-player:not(.video-mode) { background: linear-gradient(180deg, color-mix(in oklab, var(--b) 70%, #000) 0%, color-mix(in oklab, var(--b) 46%, #000) 52%, color-mix(in oklab, var(--b) 20%, #09090c) 100%); }
-  .full-player:not(.video-mode) .fp-backdrop, .full-player:not(.video-mode)::before, .full-player:not(.video-mode) .visualizer, .full-player:not(.video-mode) .fp-glow { display: none; }
+  .full-player:not(.video-mode) .fp-backdrop, .full-player:not(.video-mode)::before, .full-player:not(.video-mode) .fp-glow { display: none; }
+  /* The visualizer stays (the blurred backdrop and glow above stay off: they cost too much to draw), as bars rising
+     behind the volume and the small actions, edge to edge, from the bottom of the controls. It sits in the stage
+     (FullPlayer.tsx), taking no room of its own, so it scrolls with the controls and the cards never cover it. */
+  .full-player:not(.video-mode) .fp-stage > .visualizer { position: relative; inset: auto; flex: none; width: calc(100% + 48px); height: 96px; margin: -96px -24px 0; opacity: 0.32; z-index: 0; }
   .full-player:not(.video-mode) .fp-head .icon-btn.glass { background: none; backdrop-filter: none; }
   .full-player:not(.video-mode) .fp-context .eyebrow { display: none; }
   .full-player:not(.video-mode) .fp-context .link { font-size: 14px; font-weight: 750; }
@@ -3060,8 +3078,11 @@ button.th:not(:disabled):hover { color: var(--text); }
   .full-player:not(.video-mode) .fp-stage > .seek-row .time:last-child { grid-area: end; text-align: right; }
   .full-player:not(.video-mode) .fp-stage > .transport { justify-content: space-between; margin-top: 10px; }
   .full-player:not(.video-mode) .fp-stage > .transport .play-main { width: 66px; height: 66px; box-shadow: none; }
+  /* The volume on a row of its own under the transport, as Apple Music has it: the mute button, then the slider. */
+  .full-player:not(.video-mode) .fp-stage > .fp-volume { display: flex; margin-top: 8px; }
+  .full-player .fp-volume .volume { flex: 1; width: auto; gap: 8px; }
   /* Small icon actions under the controls: speed on one side, lyrics and the queue (icons only) on the other. */
-  .full-player:not(.video-mode) .fp-stage > .fp-utils { margin-top: 14px; }
+  .full-player:not(.video-mode) .fp-stage > .fp-utils { margin-top: 4px; }
   .full-player .speed-btn { min-width: 44px; min-height: 44px; }
   .full-player:not(.video-mode) .fp-pane-btns .btn { min-width: 44px; min-height: 44px; font-size: 0; gap: 0; padding: 8px; border-radius: 50%; background: none; }
   .full-player:not(.video-mode) .fp-pane-btns .btn svg { width: 22px; height: 22px; }

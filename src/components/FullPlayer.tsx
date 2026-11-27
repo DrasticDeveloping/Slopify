@@ -325,6 +325,9 @@ function FullPlayerBody({ closing, opener }: { closing: boolean; opener: { curre
               {info}
               <SeekRow big />
               <Transport big />
+              {/* Phones: volume on a row of its own under the controls, as Apple Music has it (app.css shows it there
+                  and hides the one in .fp-utils). Its slider keeps its touch from the sheet's drag (useSheetDrag). */}
+              <div className="fp-volume"><VolumeControl /></div>
               <div className="fp-utils">
                 {speedBtn}
                 <VolumeControl />
@@ -339,11 +342,15 @@ function FullPlayerBody({ closing, opener }: { closing: boolean; opener: { curre
                   </button>
                 </div>
               </div>
+              {/* Phones: the bars rise behind the controls and scroll with them (app.css): along the screen's bottom
+                  edge, the cards under the controls covered them. Its art doesn't pulse, so it sets no --energy
+                  (which restyled the art every frame). */}
+              {phone ? <Visualizer reduced={reduced} bars={48} active={!closing} /> : null}
               <PhoneExtras onQueue={() => togglePane("queue")} go={go} />
             </div>
             {queuePanel}
           </div>
-          <Visualizer pulseTarget={pulse} reduced={reduced} bars={72} />
+          {phone ? null : <Visualizer pulseTarget={pulse} reduced={reduced} bars={72} active={!closing} />}
         </>
       )}
     </div>

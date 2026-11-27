@@ -3,6 +3,7 @@ import { PeekContext } from "../lib/peek";
 import { openSearchResultMenu, openTrackMenu } from "../lib/menus";
 import { formatTime } from "../lib/format";
 import { scrollBehavior } from "../lib/motion";
+import { useLongPress } from "../lib/mobile";
 import { navigate, playList, togglePlay } from "../state/actions";
 import { getState, useStore } from "../state/store";
 import {
@@ -456,7 +457,7 @@ export function ExternalSearch({ query }: { query: string }) {
     if (getState().currentId === id) return togglePlay();
     playList([id], id, context);
   };
-  const menu = (e: MouseEvent, c: Candidate, index: number) => {
+  const menu = (e: MouseEvent | HTMLElement, c: Candidate, index: number) => {
     const source = c.importMetadata?.sourceURL || c.sourcePageURL || c.sourceURL;
     const copies = ownedIndex(getState()).find({ sources: candidateSources(c) });
     const savedAs = (as: MediaKind) => copies.some((id) => getState().tracks[id]?.kind === as);
@@ -712,7 +713,8 @@ interface ResultProps {
   selected: boolean;
   onSelect: () => void;
   onPlay: () => void;
-  onMenu: (e: MouseEvent) => void;
+  /** From a right-click, or the row itself when a touch screen holds it (useLongPress). */
+  onMenu: (e: MouseEvent | HTMLElement) => void;
   /** Saves it as a song ("audio") or as a video. */
   onSave: (as: MediaKind) => void;
   /** A playlist row's element id, to scroll to it. */
@@ -842,6 +844,9 @@ function OnlineResult({ candidate: c, kind, playlist, owned, featured, savesVide
     : unsure(c) ? "Matched by artist and length only (the title couldn't be compared). Listen before saving."
     : null;
   const waiting = Boolean(c.reading || c.pending);
+  // A phone hides a playlist row's source link, and iOS sends no right-click: holding the row opens its menu (Copy
+  // link, Save) instead. Only the checkbox keeps its own touch; a hold on the play or title button opens the menu too.
+  const longPress = useLongPress(onMenu, ".pl-check, input");
 
   if (playlist) {
     // A playlist song: its own title and artist, then the upload it was matched to (or why there isn't one).
@@ -857,7 +862,7 @@ function OnlineResult({ candidate: c, kind, playlist, owned, featured, savesVide
     // "Not found" is said once, by the group; a row says only a different reason.
     const note = owned || c.unmatched === "not_found" ? null : status;
     return (
-      <article id={rowId} className={`playlist-row${active ? " current" : ""}${waiting ? " waiting" : ""}${c.unmatched ? " unmatched" : ""}`} onContextMenu={onMenu}>
+      <article id={rowId} className={`playlist-row${active ? " current" : ""}${waiting ? " waiting" : ""}${c.unmatched ? " unmatched" : ""}`} onContextMenu={onMenu} {...longPress}>
         {/* The whole cell ticks the box: a bigger target than the box itself. */}
         <label className="pl-check">
           {!owned && !c.unmatched ? <input type="checkbox" className="pl-tick" aria-label={`Select ${title}`} checked={selected} disabled={!isDownloadable(c) && !waiting} onChange={onSelect} /> : null}
@@ -870,8 +875,10 @@ function OnlineResult({ candidate: c, kind, playlist, owned, featured, savesVide
           <button type="button" className="online-title" aria-label={label} disabled={!playable} onClick={onPlay}>{title}</button>
           <span className="t-sub">
             {c.importMetadata?.localFile ? <span className="badge local" title="A file of your own that you added to Spotify. It's searched for by its name and length.">Your file</span> : null}
-            {artist}
-            {meta.album ? ` · ${meta.album}` : ""}
+            {/* Its own element, so a long album name ends in an ellipsis and the length after it stays in view. */}
+            {artist || meta.album ? <span className="pl-sub-text">{artist}{meta.album ? ` · ${meta.album}` : ""}</span> : null}
+            {/* A phone has no length column (.pl-time): the length ends this line instead. */}
+            {meta.durationSeconds ? <span className="pl-sub-time">{formatTime(meta.durationSeconds)}</span> : null}
           </span>
         </div>
         <div className="pl-match">

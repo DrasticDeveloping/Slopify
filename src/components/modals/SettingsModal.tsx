@@ -3,6 +3,7 @@ import { isNativeApp, ThisDevice, thisDevice } from "../../lib/native";
 import { plural } from "../../lib/format";
 import { rovingKey } from "../../lib/roving";
 import { useMediaQuery } from "../../lib/hooks";
+import { shortcutsUsable, useHardwareKeyboard } from "../../lib/keyboard";
 import { qualified, reasonWeight, type ReasonKind, type TasteState } from "../../recommend/taste";
 import { resetAppData, resetRecommendations, showHiddenRecommendations, updateSettings, ask } from "../../state/actions";
 import { checkForUpdates, installUpdate, isDesktopApp, setDesktopSetting, setUpdateChannel, useDesktopSettings, useDesktopUpdates, type DesktopUpdates, type UpdateChannel } from "../../state/desktop";
@@ -462,10 +463,12 @@ function installDescription(pwa: { installed: boolean; canInstall: boolean }) {
 }
 
 export function SettingsModal({ initial }: { initial?: SettingsTab }) {
-  // A touch screen has no keyboard to use shortcuts with, so it has no Shortcuts tab.
+  // A touch screen has no keyboard to use shortcuts with, so it has no Shortcuts tab, until a hardware keyboard is used.
   const touch = useMediaQuery("(hover: none) and (pointer: coarse)");
-  const shownTabs = touch ? tabs.filter(([id]) => id !== "shortcuts") : tabs;
-  const [tab, setTab] = useState<SettingsTab>(initial && !(touch && initial === "shortcuts") ? initial : "general");
+  const keyboard = useHardwareKeyboard();
+  const noShortcuts = !shortcutsUsable(touch, keyboard);
+  const shownTabs = noShortcuts ? tabs.filter(([id]) => id !== "shortcuts") : tabs;
+  const [tab, setTab] = useState<SettingsTab>(initial && !(noShortcuts && initial === "shortcuts") ? initial : "general");
   const nav = useRef<HTMLElement>(null);
   // On a phone the tabs are one scrolling row: the open one is kept in view (only the row scrolls).
   useEffect(() => {
