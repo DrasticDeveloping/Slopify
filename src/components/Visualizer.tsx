@@ -1,6 +1,6 @@
 import { useEffect, useRef, type RefObject } from "react";
 import { engine } from "../audio/engine";
-import { onLiveFrame } from "../lib/live";
+import { onLiveFrame, wakeLive } from "../lib/live";
 
 /** Opacity steps the bars are drawn in: one fill per step, rather than one per bar. */
 const SHADES = 8;
@@ -12,9 +12,19 @@ const COLOURS_EVERY = 1000;
  * bass "energy" value as a CSS variable on `pulseTarget` so artwork can breathe
  * with the music. With reduced motion it draws its bars once, at rest. Once paused
  * and settled it stops drawing until playback moves again (see lib/live.ts).
+ *
+ * It draws nothing while not `active` (its player closing), while scrolled out of view (a phone's player scrolled
+ * down to its cards), or while its sheet is being dragged, which leaves the main thread to the gesture.
  */
-export function Visualizer({ pulseTarget, bars = 64, reduced }: { pulseTarget?: RefObject<HTMLElement | null>; bars?: number; reduced?: boolean }) {
+export function Visualizer({ pulseTarget, bars = 64, reduced, active = true }: { pulseTarget?: RefObject<HTMLElement | null>; bars?: number; reduced?: boolean; active?: boolean }) {
   const canvas = useRef<HTMLCanvasElement>(null);
+  // Read by the frame loop, so pausing keeps the bars where they are (restarting the effect would draw them at rest).
+  const live = useRef(active);
+  live.current = active;
+  // Active again: draw even if nothing is playing, so bars stopped part-way settle.
+  useEffect(() => {
+    if (active) wakeLive();
+  }, [active]);
 
   useEffect(() => {
     const el = canvas.current;
@@ -48,7 +58,12 @@ export function Visualizer({ pulseTarget, bars = 64, reduced }: { pulseTarget?: 
       fill = null;
       draw();
     };
+    /** Whether any of it is on screen; scrolled away, it isn't drawn. */
+    let seen = true;
     const draw = () => {
+      if (!live.current || !seen) return false;
+      // Mid-drag the sheet moves every frame; the bars wait (keeping the loop going) until it's let go.
+      if (el.closest("[data-sheet=dragging]")) return true;
       const now = performance.now();
       // The bars ease by time, not per frame, so they move the same at any frame rate (see lib/live.ts).
       const frames = last ? Math.min(4, (now - last) / (1000 / 60)) : 1;
@@ -58,7 +73,7 @@ export function Visualizer({ pulseTarget, bars = 64, reduced }: { pulseTarget?: 
       const analyser = reduced ? null : engine.analyser;
       const w = el.width;
       const h = el.height;
-      // Not shown (a phone's player has none): nothing to draw, and bars of no width would have a negative radius.
+      // Not shown (a pane in its place): nothing to draw, and bars of no width would have a negative radius.
       if (!w || !h) return false;
       ctx.clearRect(0, 0, w, h);
       if (analyser) {
@@ -107,10 +122,20 @@ export function Visualizer({ pulseTarget, bars = 64, reduced }: { pulseTarget?: 
     resize();
     const ro = new ResizeObserver(resize);
     ro.observe(el);
+    // A busy moment can deliver several changes at once: the last is the current one.
+    const io = new IntersectionObserver((entries) => {
+      seen = entries[entries.length - 1].isIntersecting;
+      if (!seen) return;
+      // Drawn here too: a resize while out of view cleared it, and with reduced motion no frame loop redraws it.
+      draw();
+      wakeLive();
+    });
+    io.observe(el);
     const stop = reduced ? () => undefined : onLiveFrame(draw);
     return () => {
       stop();
       ro.disconnect();
+      io.disconnect();
     };
   }, [bars, pulseTarget, reduced]);
 

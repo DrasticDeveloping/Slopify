@@ -207,7 +207,7 @@ export function openTrackMenu(e: ReactMouseEvent | HTMLElement, ids: string[], o
 }
 
 /** A search result that can't be streamed: it can still be saved, and its link copied. */
-export function openSearchResultMenu(e: ReactMouseEvent, title: string, artist: string, opts: Pick<StreamMenuOptions, "save" | "saveVideo" | "source">) {
+export function openSearchResultMenu(e: ReactMouseEvent | HTMLElement, title: string, artist: string, opts: Pick<StreamMenuOptions, "save" | "saveVideo" | "source">) {
   const items = grouped(
     opts.saveVideo !== undefined
       ? [
@@ -218,7 +218,8 @@ export function openSearchResultMenu(e: ReactMouseEvent, title: string, artist: 
     linkItems(opts.source),
   );
   if (!items.length) return;
-  e.preventDefault();
+  // A long press passes the row itself (see useLongPress), which has no default to prevent.
+  if (!(e instanceof HTMLElement)) e.preventDefault();
   openMenu({ ...menuPosition(e), title, subtitle: artist, items });
 }
 

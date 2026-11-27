@@ -11,6 +11,7 @@ import { HiddenEmail } from "./HiddenEmail";
 import { Icon } from "./Icon";
 import { useContextPlaying } from "./Shelf";
 import { pageTitle } from "../lib/page-title";
+import { shortcutsUsable } from "../lib/keyboard";
 
 /** The last search-focus request carried out (see TopBar). */
 let focusedSearchFor = 0;
@@ -86,8 +87,8 @@ export function TopBar({ scrolled }: { scrolled: boolean }) {
         { separator: true },
         ...(pwa.canInstall ? [{ label: "Install Slopify", icon: "download", run: () => void installApp() }] : []),
         { label: "Settings", icon: "settings", hint: "Ctrl ,", run: () => openModal({ type: "settings" }) },
-        // Touch screens have no keyboard for shortcuts.
-        ...(window.matchMedia("(hover: none) and (pointer: coarse)").matches ? [] : [{ label: "Keyboard shortcuts", icon: "keyboard", hint: "?", run: () => openModal({ type: "settings", tab: "shortcuts" }) }]),
+        // A touch screen has no keyboard for shortcuts, until one is used (an iPad's or iPhone's hardware keyboard).
+        ...(!shortcutsUsable() ? [] : [{ label: "Keyboard shortcuts", icon: "keyboard", hint: "?", run: () => openModal({ type: "settings", tab: "shortcuts" }) }]),
         ...(account.status === "signedIn" ? [{ separator: true }, { label: "Manage account", icon: "user", run: manageAccount }, { label: "Sign out", icon: "logout", run: () => void signOut() }] : []),
       ],
     };
