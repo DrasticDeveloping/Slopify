@@ -40,6 +40,7 @@ import { ReleaseView } from "./views/Release";
 import { SearchView } from "./views/Search";
 import { ServerView } from "./views/Server";
 import { FriendsView, SharedView } from "./views/Friends";
+import { ProfileView } from "./views/Profile";
 import { watchSocial } from "./state/social";
 import { StorageView } from "./views/Storage";
 import { dismissKeyboard, useEdgeBack, useMobileViewport, useNativeFeedback, useNoStickyHover } from "./lib/mobile";
@@ -86,6 +87,9 @@ const View = memo(function View({ route }: { route: Route }) {
       return <FriendsView />;
     case "shared":
       return <SharedView id={route.id} />;
+    case "profile":
+      // Keyed, so one friend’s page doesn’t carry over to the next.
+      return <ProfileView key={route.id ?? "me"} id={route.id} />;
   }
 });
 

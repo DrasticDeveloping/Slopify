@@ -76,6 +76,7 @@ export function TopBar({ scrolled }: { scrolled: boolean }) {
         : account.status === "signedOut" ? account.error ?? "Sync your library and add friends" : `On ${thisDevice}`,
       items: [
         ...(account.status === "signedOut" ? [{ label: "Sign in", icon: "user", accent: true, run: signIn }, { separator: true }] : []),
+        ...(account.status === "signedIn" ? [{ label: "Your profile", icon: "user", run: () => navigate({ name: "profile" }) }] : []),
         ...(cloudEnabled ? [{ label: "Friends", icon: "users", run: () => navigate({ name: "friends" }) }] : []),
         // Phones hide the top bar's Listen along button, so it's here instead.
         ...(window.matchMedia("(max-width: 680px)").matches ? [{ label: "Listen along", icon: "radio", run: () => openModal({ type: "listenAlong" }) }] : []),

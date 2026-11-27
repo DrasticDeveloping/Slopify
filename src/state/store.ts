@@ -2,7 +2,7 @@ import { PeekContext } from "../lib/peek";
 import { useContext, useRef, useSyncExternalStore, type ReactNode } from "react";
 import { hashString, likedPlaylist, paletteFromSeed } from "../data/library";
 import type { HeaderInfo } from "../components/Hero";
-import type { Album, Artist, ClipRange, Playlist, Track } from "../data/types";
+import type { Album, Artist, ClipRange, Palette, Playlist, Track } from "../data/types";
 import { restoreTaste, type ReasonKind, type TasteState } from "../recommend/taste";
 import type { StreamSong } from "./importer";
 
@@ -27,6 +27,8 @@ export type Route =
   | { name: "server" }
   | { name: "history" }
   | { name: "friends" }
+  /** A friend’s profile, or yours without an id. */
+  | { name: "profile"; id?: string }
   /** A playlist someone shared (src/state/social.ts), by share id. */
   | { name: "shared"; id: string };
 
@@ -40,7 +42,9 @@ export type Modal =
   | { type: "sharePlaylist"; id: string }
   /** The desktop app's waiting update: what's changed in it (UpdateBanner.tsx). */
   | { type: "whatsNew" }
-  | { type: "savePlaylist"; count: number; owned: number; name: string; matching: boolean }
+  | { type: "savePlaylist"; count: number; owned: number; name: string; matching: boolean; video?: boolean }
+  /** Before saving a song matched to an upload by name only: the song asked for, and the upload that would be saved (importer.ts confirmMatch). */
+  | { type: "checkMatch"; check: number; song: string; artist: string; upload: string; uploader: string; duration: number; provider: string; url: string; canListen: boolean; video: boolean }
   | { type: "importSummary"; saved: number; playlistId: string | null; playlistName: string | null; missing: ImportMissing[]; streamed?: boolean };
 
 /** A playlist song a save left out: never matched to an upload, or matched but not downloadable. */
@@ -83,6 +87,8 @@ export type MenuPanel = { type: "snoozeUntil"; ids: string[] };
 /** The picture at the top of a menu: a song's or playlist's cover, an image, or an initial. */
 export interface MenuArt {
   trackId?: string;
+  /** Generated art (a person without a picture), under `image` if there is one. */
+  palette?: Palette;
   playlistId?: string;
   image?: string;
   initial?: string;

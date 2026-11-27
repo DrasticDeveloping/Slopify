@@ -129,7 +129,7 @@ test('L8 library and stream song menus close and navigate to artist and album',(
  for(const stream of [false,true]){
  let menu=true,route;const t={id:'t',title:'Song',artistId:'artist',albumId:'album',storage:'server',stream};
  const source=between(read('lib/menus.ts'),'/** Slip a song','export function openTrackMenu(');
- const api=evaluate(source,{getState:()=>({tracks:{t},artists:{artist:{id:'artist'}},albums:{album:{id:'album'}},playlists:[]}),isLiked:()=>false,isPlayable:()=>true,snoozeItem:()=>null,isSlipIn:()=>false,streamLink:()=>null,closeMenu:()=>menu=false,navigate:r=>route=r},'trackMenu');
+ const api=evaluate(source,{getState:()=>({tracks:{t},artists:{artist:{id:'artist'}},albums:{album:{id:'album'}},playlists:[]}),isLiked:()=>false,isPlayable:()=>true,streamSavesVideo:()=>false,snoozeItem:()=>null,isSlipIn:()=>false,streamLink:()=>null,closeMenu:()=>menu=false,navigate:r=>route=r},'trackMenu');
  const items=api.trackMenu(['t']);for(const [label,name,id]of [['Go to artist','artist','artist'],['Go to album','album','album']]){menu=true;const item=items.find(i=>i.label===label);assert.ok(item,`${stream?'stream':'library'} ${label}`);item.run();assert.equal(menu,false);assert.equal(route.name,name);assert.equal(route.id,id)}
  }
 });
