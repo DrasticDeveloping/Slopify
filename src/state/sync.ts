@@ -1,3 +1,4 @@
+import { windowsTelemetry } from "../lib/windows-telemetry";
 import type { Playlist } from "../data/types";
 import { ThisDevice, thisDevice } from "../lib/native";
 import { likedPlaylist } from "../data/library";
@@ -1007,6 +1008,7 @@ function syncFailed(error: unknown) {
   const message = !raw || /failed to fetch|networkerror|load failed/i.test(raw) ? "Your music server didn't answer. Changes stay here and sync when it's back." : raw;
   if (message === toldError) return;
   toldError = message;
+  windowsTelemetry?.record("library.sync");
   toast("Couldn't sync your library", { tone: "error", detail: message, duration: 6000 });
 }
 
@@ -1026,6 +1028,7 @@ export function syncLibraryData(): Promise<void> {
     await mergeWith(await request(), save, () => agreedBase, writeBase);
     setState((s) => ({ server: { ...s.server, syncedAt: Date.now() } }));
     toldError = "";
+    windowsTelemetry?.record("sync.use");
     if (getAccount().status === "signedIn" && accountWanted()) {
       accountDue = Infinity;
       accountCheckedAt = Date.now();

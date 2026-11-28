@@ -1,3 +1,4 @@
+import { windowsTelemetry } from "../../lib/windows-telemetry";
 import { useEffect, useId, useState, type CSSProperties, type ReactNode, useRef } from "react";
 import { isNativeApp, ThisDevice, thisDevice } from "../../lib/native";
 import { plural } from "../../lib/format";
@@ -460,6 +461,31 @@ function installDescription(pwa: { installed: boolean; canInstall: boolean }) {
   return installationHelp();
 }
 
+function WindowsReportingRow() {
+  const [enabled, setEnabled] = useState<boolean | null>(null);
+  const [error, setError] = useState("");
+  const [busy, setBusy] = useState(false);
+  useEffect(() => {
+    let mounted = true;
+    windowsTelemetry?.enabled().then(value => { if (mounted) setEnabled(value); },
+      () => { if (mounted) setError("Couldn’t read the sharing setting."); });
+    return () => { mounted = false; };
+  }, []);
+  async function choose(value: boolean) {
+    if (!windowsTelemetry) return;
+    setError("");
+    setBusy(true);
+    try { setEnabled(await windowsTelemetry.setEnabled(value)); }
+    catch { setEnabled(false); setError("Sharing is off for this session. Couldn’t save the choice. Try again before closing Slopify."); }
+    finally { setBusy(false); }
+  }
+  return <Row icon="help" title="Share anonymous usage and errors"
+    desc="On by default on Windows. Sends broad feature and error codes, app version and a random daily marker. Your music, searches and account details stay private. Turning this off clears unsent events.">
+    <Toggle checked={enabled === true} disabled={enabled === null || busy} label="Share anonymous usage and errors" onChange={value => void choose(value)} />
+    {error && <span role="status">{error} <button type="button" className="btn sm" onClick={() => void choose(false)}>Save opt-out</button></span>}
+  </Row>;
+}
+
 export function SettingsModal({ initial }: { initial?: SettingsTab }) {
   const [tab, setTab] = useState<SettingsTab>(initial ?? "general");
   const nav = useRef<HTMLElement>(null);
@@ -529,6 +555,7 @@ export function SettingsModal({ initial }: { initial?: SettingsTab }) {
               </div>
               <h3 className="set-section">Data & privacy</h3>
               <div className="set-group">
+                {windowsTelemetry && <WindowsReportingRow />}
                 <Row icon="sync" title="Reset app data" desc="Clears your playlists, likes, recently played, settings and recommendations, wherever your library syncs. Your songs and play counts stay.">
                   <button type="button" className="btn danger sm" onClick={() => void ask({
                     title: "Reset app data?",
