@@ -4,6 +4,13 @@ const { contextBridge, ipcRenderer } = require("electron");
 // Electron reaches the page.
 contextBridge.exposeInMainWorld("slopifyDesktop", {
   platform: process.platform,
+  ...(process.platform === "win32" && process.argv.includes("--slopify-windows-telemetry") ? {
+    telemetry: {
+      record: operation => ipcRenderer.send("telemetry:record", operation),
+      enabled: () => ipcRenderer.invoke("telemetry:enabled"),
+      setEnabled: enabled => ipcRenderer.invoke("telemetry:set", enabled),
+    },
+  } : {}),
   /** Closing to the tray and the Discord status (desktop/background.cjs). */
   settings: {
     get: () => ipcRenderer.invoke("desktop:get-settings"),

@@ -4,11 +4,13 @@ Effective 21 October 2026. Slopify is made by DrasticDeveloping. Questions and r
 
 ## The short version
 
-Slopify keeps your music and listening on your own computer. If you sign in, a copy of your library (links and details, never audio) and your profile are kept with your account so they follow you to your other devices. Nothing is sold, and there are no ads or analytics.
+Slopify keeps your music and listening on your own computer. If you sign in, a copy of your library (links and details, never audio) and your profile are kept with your account so they follow you to your other devices. Nothing is sold, and there are no ads. The Windows app shares anonymous usage and error counts by default. You can turn them off in Settings → General → Data & privacy.
 
 ## Without an account
 
-Everything stays on your computer: songs, playlists, likes, listening history, recommendations and settings, in Slopify's library folder and the app's own storage. Nothing is sent to DrasticDeveloping.
+Your songs, playlists, likes, listening history, recommendations and settings stay on your computer in Slopify’s library folder and app storage.
+
+On Windows, Slopify sends anonymous counts for app activity, playback, search, library, queue and sync, plus fixed codes for selected playback, sync and search failures. Each batch includes the Windows platform and app version, a random marker shared only within one UTC day, and a random batch key for retries. Reports omit account and device IDs, track and search content, timestamps, addresses and raw logs. As with any HTTPS request, the receiving service can see the network address while handling it. Turn off **Share anonymous usage and errors** in Settings → General → Data & privacy to stop delivery and clear pending reports on that installation.
 
 To find and play music, Slopify's music server (which runs on your computer) contacts other services directly:
 

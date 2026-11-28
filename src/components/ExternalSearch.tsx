@@ -1,3 +1,4 @@
+import { windowsTelemetry } from "../lib/windows-telemetry";
 import { useCallback, useEffect, useMemo, useRef, useState, useSyncExternalStore, type MouseEvent } from "react";
 import { openSearchResultMenu, openTrackMenu } from "../lib/menus";
 import { formatTime } from "../lib/format";
@@ -199,6 +200,7 @@ function usePlatformSearch(query: string, kind: MediaKind, attempt: number) {
         .catch((e: unknown) => {
           if (controller.signal.aborted) return;
           const message = e instanceof Error ? e.message : typeof e === "object" && e && "message" in e ? String(e.message) : "";
+          windowsTelemetry?.record("search.query");
           setError(message || "Couldn't search music platforms. Try again.");
           setLoading(false);
         });

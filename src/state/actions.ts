@@ -1,3 +1,4 @@
+import { windowsTelemetry } from "../lib/windows-telemetry";
 import { engine } from "../audio/engine";
 import { hashString, likedPlaylist, paletteFromSeed } from "../data/library";
 import type { ClipRange, Genre, Playlist, Track } from "../data/types";
@@ -1629,6 +1630,7 @@ export function wireEngine() {
   engine.onBlocked = (id) => {
     const st = getState();
     if (st.currentId !== id || !st.isPlaying) return;
+    windowsTelemetry?.record("playback.start");
     // Keep the play button honest: the song is not actually playing.
     engine.pause();
     saveListening();
@@ -1647,6 +1649,7 @@ export function wireEngine() {
       return;
     }
     retriedError = null;
+    windowsTelemetry?.record("playback.media");
     toast(`Couldn't play “${t?.title ?? "file"}”`, { tone: "error", detail: "The file may be unsupported by this browser." });
     failedInRow.add(id);
     const n = peekNext(st);

@@ -1,3 +1,4 @@
+import { windowsTelemetry } from "./lib/windows-telemetry";
 import { useEffect, useRef, useState } from "react";
 import { ContextMenu } from "./components/ContextMenu";
 import { FullPlayer } from "./components/FullPlayer";
@@ -339,6 +340,17 @@ export function App() {
     const mixTimer = window.setInterval(() => void prepareMixes(), 60_000);
     return () => clearInterval(mixTimer);
   }, []);
+
+  const previousViews = useRef<{ route?: string; panel?: string | null }>({});
+  useEffect(() => {
+    const previous = previousViews.current;
+    if (previous.route !== route.name) {
+      if (route.name === "search") windowsTelemetry?.record("search.use");
+      if (route.name === "library") windowsTelemetry?.record("library.use");
+    }
+    if (panel === "queue" && previous.panel !== panel) windowsTelemetry?.record("queue.use");
+    previousViews.current = { route: route.name, panel };
+  }, [route.name, panel]);
 
   const key = routeKey(route);
   useEffect(() => trackScroll(() => scroller.current?.scrollTop ?? 0), []);

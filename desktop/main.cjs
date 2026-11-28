@@ -30,6 +30,9 @@ let quitting = false;
 /** Set once the app is really quitting (Quit in the tray, an update), so closing the window isn't just hiding it. */
 let exiting = false;
 let background;
+// Checkout runs and non-Windows builds never contact the production intake.
+const windowsReporting = process.platform === "win32" && app.isPackaged;
+let telemetry;
 
 function showWindow() {
   if (!window || window.isDestroyed()) return;
@@ -58,7 +61,7 @@ function createWindow() {
       ? { trafficLightPosition: { x: 14, y: 11 } }
       : { titleBarOverlay: { color: "#00000000", symbolColor: "#c8c8d4", height: TITLE_BAR } }),
     // Playback (crossfades, the next song) keeps time while the window is hidden in the tray.
-    webPreferences: { preload: path.join(__dirname, "preload.cjs"), nodeIntegration: false, contextIsolation: true, sandbox: true, backgroundThrottling: false }
+    webPreferences: { preload: path.join(__dirname, "preload.cjs"), nodeIntegration: false, contextIsolation: true, sandbox: true, additionalArguments: windowsReporting ? ["--slopify-windows-telemetry"] : [], backgroundThrottling: false }
   });
   // Like Discord: closing the window keeps Slopify playing in the tray, unless Settings turns that off.
   window.on("close", (event) => {
@@ -70,7 +73,10 @@ function createWindow() {
   // The page always counts as visible (backgroundThrottling: false), so it's told when the window really is,
   // and stops drawing while it's minimised or in the tray.
   const tellShown = () => {
-    if (!window.isDestroyed()) window.webContents.send("desktop:window-shown", window.isVisible() && !window.isMinimized());
+    if (window.isDestroyed()) return;
+    const shown = window.isVisible() && !window.isMinimized();
+    telemetry?.setVisible(shown);
+    window.webContents.send("desktop:window-shown", shown);
   };
   for (const event of ["show", "hide", "minimize", "restore"]) window.on(event, tellShown);
   window.setMenuBarVisibility(false);
@@ -199,6 +205,17 @@ else {
     listenForLinks(profileDir, openLink);
     if (!Number.isInteger(port) || port < 1 || port > 65535) throw new Error("Invalid SLOPIFY_DESKTOP_PORT.");
     await startBackend();
+    if (windowsReporting) {
+      const { createTelemetry, profileStore } = require("./windows-telemetry.cjs");
+      telemetry = createTelemetry({ store: profileStore(profileDir), version: app.getVersion() });
+      const trusted = event => window && !window.isDestroyed() && event.sender === window.webContents
+        && event.senderFrame === window.webContents.mainFrame && event.senderFrame.url.startsWith(origin + "/");
+      ipcMain.on("telemetry:record", (event, operation) => {
+        if (trusted(event)) telemetry.record(operation);
+      });
+      ipcMain.handle("telemetry:enabled", event => Boolean(trusted(event) && telemetry.enabled()));
+      ipcMain.handle("telemetry:set", (event, enabled) => trusted(event) && telemetry.setEnabled(enabled));
+    }
     createWindow();
     background = startBackground({ getWindow: () => window, show: showWindow, log });
     startUpdates(() => window, log, { isPlaying: () => Boolean(background?.isPlaying()) });
@@ -207,6 +224,7 @@ else {
 app.on("window-all-closed", () => app.quit());
 app.on("before-quit", (event) => {
   exiting = true;
+  telemetry?.setVisible(false);
   background?.close();
   background = null;
   if (quitting || !backend?.pid) return;

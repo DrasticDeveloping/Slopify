@@ -1,3 +1,4 @@
+import { windowsTelemetry } from "../lib/windows-telemetry";
 import { releaseVideo, setCurrentVideo } from "./video";
 import { fadeLevel, type FadeShape } from "../data/types";
 
@@ -56,6 +57,9 @@ class MediaVoice implements Voice {
     this.el.preload = "auto";
     this.el.playbackRate = rate;
     this.el.currentTime = start;
+    if (windowsTelemetry && !hold) this.el.onplaying = () => {
+      if (!this.retired && this.wanted) windowsTelemetry.record("playback.play");
+    };
     this.el.onloadedmetadata = () => {
       if (Number.isFinite(this.el.duration)) onDuration(this.el.duration);
       if (start) this.el.currentTime = start;
