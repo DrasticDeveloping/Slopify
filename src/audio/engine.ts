@@ -58,7 +58,7 @@ class MediaVoice implements Voice {
     this.el.playbackRate = rate;
     this.el.currentTime = start;
     if (windowsTelemetry && !hold) this.el.onplaying = () => {
-      if (!this.retired && this.wanted) windowsTelemetry.record("playback.play");
+      if (!this.retired && this.wanted) windowsTelemetry?.record("playback.play");
     };
     this.el.onloadedmetadata = () => {
       if (Number.isFinite(this.el.duration)) onDuration(this.el.duration);

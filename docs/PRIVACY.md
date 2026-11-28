@@ -1,6 +1,6 @@
 # Slopify privacy policy
 
-Effective 21 October 2026. Slopify is made by DrasticDeveloping. Questions and requests go through [GitHub issues](https://github.com/DrasticDeveloping/Slopify/issues).
+Updated 28 November 2026. The Windows reporting provisions apply from the first build containing the sharing control. Slopify is made by DrasticDeveloping. Questions and requests go through [GitHub issues](https://github.com/DrasticDeveloping/Slopify/issues).
 
 ## The short version
 
