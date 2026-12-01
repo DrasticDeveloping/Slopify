@@ -39,10 +39,7 @@ export function frontendApi(publishableKey: string | undefined) {
   }
 }
 
-let cachedKeys: { host: string; at: number; keys: Map<string, CryptoKey> } | null = null;
-/** One key fetch at a time; and a key id that isn't there isn't asked about again for a minute. */
-let fetching: Promise<void> | null = null;
-let lastFetch = 0;
+let cachedKeys: { host: string; at: number; keys: Map<string, CryptoKey>; lastChecked: number } | null = null;
 const REFETCH_MS = 60_000;
 let pemKey: { pem: string; key: CryptoKey } | null = null;
 
@@ -57,24 +54,26 @@ async function keyFor(kid: string | undefined, env: AuthEnv): Promise<CryptoKey>
   }
   const host = frontendApi(env.CLERK_PUBLISHABLE_KEY);
   if (!host) throw new AuthError("Sign-in isn't set up on this server (CLERK_PUBLISHABLE_KEY).");
-  const fresh = cachedKeys && cachedKeys.host === host && Date.now() - cachedKeys.at < KEYS_TTL_MS;
-  // An unknown key id may be a newly rotated key: fetch the set again, at most once a minute.
-  const unknownKid = Boolean(fresh && kid && !cachedKeys!.keys.has(kid) && Date.now() - lastFetch > REFETCH_MS);
-  if (!fresh || unknownKid) {
-    fetching ??= (async () => {
-      lastFetch = Date.now();
+  let entry = cachedKeys?.host === host ? cachedKeys : null;
+  const now = Date.now();
+  if (!entry || now - entry.at >= KEYS_TTL_MS || (kid && !entry.keys.has(kid) && now - entry.lastChecked > REFETCH_MS)) {
+    // A Worker request owns its pending I/O. Share only the imported keys so a
+    // cancelled lookup cannot strand another request in this isolate.
+    try {
       const res = await fetch(`https://${host}/.well-known/jwks.json`, { signal: AbortSignal.timeout(8000) });
       if (!res.ok) throw new Error(`Clerk's signing keys couldn't be loaded (HTTP ${res.status}).`);
       const { keys = [] } = (await res.json()) as { keys?: Array<JsonWebKey & { kid?: string }> };
       const map = new Map<string, CryptoKey>();
       for (const jwk of keys) if (jwk.kid && jwk.kty === "RSA") map.set(jwk.kid, await crypto.subtle.importKey("jwk", jwk, algorithm, false, ["verify"]));
-      cachedKeys = { host, at: Date.now(), keys: map };
-    })().finally(() => {
-      fetching = null;
-    });
-    await fetching;
+      entry = { host, at: now, keys: map, lastChecked: Date.now() };
+      if (!cachedKeys || now >= cachedKeys.at) cachedKeys = entry;
+    } catch (error) {
+      // Bound repeat checks for an unknown key without extending the keys' lifetime.
+      if (entry) entry.lastChecked = Date.now();
+      throw error;
+    }
   }
-  const key = kid ? cachedKeys!.keys.get(kid) : cachedKeys!.keys.values().next().value;
+  const key = kid ? entry.keys.get(kid) : entry.keys.values().next().value;
   if (!key) throw new AuthError("Unknown signing key.");
   return key;
 }
